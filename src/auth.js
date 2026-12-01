@@ -9,36 +9,22 @@ export function renderLogin(container) {
       <div class="login-card">
         <h2>Welcome to Tornder</h2>
         <p class="login-subtitle">Swipe your way through Torn City</p>
-        <a href="https://www.torn.com/preferences.php#tab=api?step=addNewKey&user=basic,profile,properties,workstats&title=Tornder" target="_blank" rel="noopener" class="btn btn-primary create-key-btn">Create a Custom Key on Torn</a>
-        <p class="create-key-help">Only shares your name, faction, company, property, and work stats. Nothing else.</p>
-        <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener" class="btn btn-secondary find-key-btn">Already have a Tornder key? Find it on Torn &rarr;</a>
-        <div class="form-group">
-          <label for="api-key-input">Already have a key? Paste it below</label>
-          <input type="text" id="api-key-input" placeholder="Paste your API key" autocomplete="off" />
-        </div>
-        <button id="login-btn" class="btn btn-primary">Enter</button>
-        <p class="key-disclaimer">Your key is stored encrypted server-side (AES-256) so you stay logged in. You can revoke it anytime from your <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener">Torn API settings</a>.</p>
+        <p class="gv-intro">Enter your GiroVagabondo Suite Key once — we'll remember you so you can jump straight in next time.</p>
+        <form id="login-form" class="gv-key-form" autocomplete="off" onsubmit="return false">
+          <input type="text" id="api-key-input" class="gv-key-input" placeholder="Your Torn API key" autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <button type="button" id="login-btn" class="gv-look-up">Look Up</button>
+        </form>
+        <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener" class="gv-find-key">Already have your Suite Key? Find it on Torn &rarr;</a>
+        <p class="gv-key-note">Need a key? <a href="https://girovagabondo.com/#suite-key" target="_blank" rel="noopener">Create your GiroVagabondo Suite Key</a> — one key for every GiroVagabondo app. Your key is sent to our server once, encrypted with AES-256-GCM, and stored so you can auto-login. Your browser only holds an opaque session token — not the key itself. Sign Out wipes the server-side copy. See our <a href="#api-tos">API Terms of Service</a> below.</p>
       </div>
 
-      <div class="tos-box">
-        <h3 class="tos-title">API Terms of Service</h3>
-        <div class="tos-grid">
-          <div>
-            <p class="tos-heading">DATA STORAGE</p>
-            <p>Player name, ID, level, age, faction, company, working stats, marriage &amp; property status stored until you delete your data</p>
-          </div>
-          <div>
-            <p class="tos-heading">DATA SHARING</p>
-            <p>Your name, level, age, faction, company, and working stats are shown to other Tornder users when you opt in</p>
-          </div>
-          <div>
-            <p class="tos-heading">KEY STORAGE</p>
-            <p>Encrypted server-side (AES-256) for auto-login. Never shared. Revoke anytime from Torn settings</p>
-          </div>
-          <div>
-            <p class="tos-heading">KEY ACCESS LEVEL</p>
-            <p>Custom: user &rarr; basic, profile, properties, workstats</p>
-          </div>
+      <div class="gv-tos tos-box" id="api-tos">
+        <p class="gv-tos-title">API Terms of Service</p>
+        <div class="gv-tos-scroll">
+          <table class="gv-tos-table">
+            <thead><tr><th>Data Storage</th><th>Data Sharing</th><th>Purpose of Use</th><th>Key Storage &amp; Sharing</th><th>Key Access Level</th></tr></thead>
+            <tbody><tr><td data-label="Data Storage">Persistent — player name, ID, level, age, faction, company, working stats, marriage &amp; property status, stored until you delete your data</td><td data-label="Data Sharing">Shown to other Tornder users only when you opt in (name, level, age, faction, company, working stats)</td><td data-label="Purpose of Use">Public community tool (player matching)</td><td data-label="Key Storage &amp; Sharing">Encrypted at rest (AES-256-GCM) server-side so returning visitors can auto-login / Not shared. Browser holds only an opaque session token; the raw key is never stored client-side. Sign Out deletes the server-side copy.</td><td data-label="Key Access Level">GiroVagabondo Suite Key (Custom). Tornder reads only: user → basic, profile, properties, workstats</td></tr></tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -61,7 +47,7 @@ async function handleLogin(key) {
 
   const btn = document.getElementById('login-btn');
   btn.disabled = true;
-  btn.textContent = 'Verifying...';
+  btn.textContent = 'Checking…';
 
   // Step 1: Verify key and get user data
   const userData = await callTornApi({
@@ -72,7 +58,7 @@ async function handleLogin(key) {
 
   if (!userData) {
     btn.disabled = false;
-    btn.textContent = 'Enter';
+    btn.textContent = 'Look Up';
     return;
   }
 
@@ -80,7 +66,7 @@ async function handleLogin(key) {
   if (!playerId) {
     showToast('Unexpected response from Torn API');
     btn.disabled = false;
-    btn.textContent = 'Enter';
+    btn.textContent = 'Look Up';
     return;
   }
 
@@ -161,13 +147,13 @@ async function handleLogin(key) {
   if (!setKeyRes.ok || setKeyResult.error) {
     showToast(`Database error: ${setKeyResult.error || 'Failed to store key'}`);
     btn.disabled = false;
-    btn.textContent = 'Enter';
+    btn.textContent = 'Look Up';
     return;
   }
   if (!setKeyResult.session_token) {
     showToast('Server did not issue a session token. Please try again.');
     btn.disabled = false;
-    btn.textContent = 'Enter';
+    btn.textContent = 'Look Up';
     return;
   }
 
