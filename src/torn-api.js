@@ -34,7 +34,7 @@ export async function callTornApi({ section, id, selections, key, player_id }) {
       else if (code === 5) showToast('Too many requests. Wait a moment and try again.');
       else if (code === 10) showToast('Your key cannot be used while in federal jail.');
       else if (code === 13) showToast('API key disabled due to inactivity (7+ days offline).');
-      else if (code === 16) showToast('Key access level too low. Create a new key with the required permissions.');
+      else if (code === 16) showToast('Key access level too low. Sign in with your GiroVagabondo Suite Key (https://girovagabondo.com/#suite-key).');
       else showToast(`Torn API error ${code}: ${msg}`);
       return null;
     }
