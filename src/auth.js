@@ -1,4 +1,4 @@
-import { supabase, supabaseUrl, supabaseAnonKey } from './supabase.js';
+import { supabaseUrl, supabaseAnonKey } from './supabase.js';
 import { callTornApi } from './torn-api.js';
 import { showToast } from './ui/toast.js';
 import { setPlayerId, setSessionToken, navigate, updateUserCount } from './main.js';
@@ -70,64 +70,9 @@ async function handleLogin(key) {
     return;
   }
 
-  // Step 2: Derive Torn-verified flags
-  const isSingle = !userData.married || userData.married.spouse_id === 0;
-  const hasIsland = userData.property === 'Private Island';
-  const isDirector = userData.job && userData.job.job === 'Director';
-
-  // Step 3: Build player + flags data, send to set-api-key Edge Function
-  // The Edge Function encrypts the key and stores everything server-side.
-  // The plaintext API key is NEVER written to the DB from the client.
-  const playerData = {
-    torn_player_id: playerId,
-    name: userData.name,
-    faction_id: userData.faction?.faction_id || null,
-    faction_name: userData.faction?.faction_name || null,
-    company_id: userData.job?.company_id || null,
-    company_name: userData.job?.company_name || null,
-    company_role: userData.job?.job || null,
-    company_type: userData.job?.company_type || null,
-    level: userData.level || null,
-    age: userData.age || null,
-    last_action: userData.last_action?.timestamp ? new Date(userData.last_action.timestamp * 1000).toISOString() : null,
-    manual_labor: userData.manual_labor || null,
-    intelligence: userData.intelligence || null,
-    endurance: userData.endurance || null,
-    last_verified: new Date().toISOString(),
-  };
-
-  // Step 4: Build flags (Torn-verified fields only, preserve user opt-ins)
-  // Fetch existing flags so we can preserve user opt-ins
-  const { data: existingFlags } = await supabase
-    .from('flags')
-    .select('*')
-    .eq('torn_player_id', playerId)
-    .single();
-
-  const flagsRow = {
-    torn_player_id: playerId,
-    is_single: isSingle,
-    has_island: hasIsland,
-    is_director: isDirector,
-    seeking_marriage: existingFlags?.seeking_marriage ?? false,
-    island_open: existingFlags?.island_open ?? false,
-    seeking_island: existingFlags?.seeking_island ?? false,
-    company_hiring: existingFlags?.company_hiring ?? false,
-    seeking_job: existingFlags?.seeking_job ?? (!isDirector),
-    preferred_company_types: existingFlags?.preferred_company_types ?? null,
-    train_selling: existingFlags?.train_selling ?? false,
-    train_buying: existingFlags?.train_buying ?? false,
-    updated_at: new Date().toISOString(),
-  };
-
-  // Clear opt-ins that no longer make sense after re-verification
-  if (!isSingle) flagsRow.seeking_marriage = false;
-  if (!hasIsland) flagsRow.island_open = false;
-  if (hasIsland) flagsRow.seeking_island = false;
-  if (!isDirector) flagsRow.company_hiring = false;
-  if (!isDirector) flagsRow.train_selling = false;
-  if (isDirector) flagsRow.seeking_job = false;
-
+  // Step 2: set-api-key checks with Torn that the key is this player's, then
+  // builds the profile and flags itself (2026-12-08 security fix). The client
+  // no longer sends profile rows.
   // Step 5: Send everything to set-api-key (encrypts + stores server-side)
   const setKeyRes = await fetch(`${supabaseUrl}/functions/v1/set-api-key`, {
     method: 'POST',
@@ -138,8 +83,6 @@ async function handleLogin(key) {
     body: JSON.stringify({
       player_id: playerId,
       api_key: key,
-      player_data: playerData,
-      flags_data: flagsRow,
     }),
   });
 

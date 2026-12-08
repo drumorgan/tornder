@@ -5,7 +5,47 @@ on:
     branches: [main]
 
 jobs:
+  # Edge Functions first (2026-12-08): the site now needs tornder-api, so the
+  # site only deploys after the functions did. Needs the SUPABASE_ACCESS_TOKEN
+  # repo secret; without it this job fails on purpose and the old site stays up
+  # (deploying the new site without its function would break it).
+  deploy-functions:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_URL_SECRET: ${{ secrets.VITE_SUPABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check secrets
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::SUPABASE_ACCESS_TOKEN secret is not set. Add it (Supabase > Account > Access Tokens) and re-run. The site was NOT deployed."
+            exit 1
+          fi
+          REF=$(printf '%s' "$SUPABASE_URL_SECRET" | sed -E 's#^https?://([a-z0-9]+)\.supabase\.co.*#\1#')
+          if ! printf '%s' "$REF" | grep -Eq '^[a-z0-9]{20}$'; then
+            echo "::error::Could not read the project ref from VITE_SUPABASE_URL."
+            exit 1
+          fi
+          echo "PROJECT_REF=$REF" >> "$GITHUB_ENV"
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      # API_KEY_ENCRYPTION_KEY already exists in this project: never touch it
+      # (changing it would make every stored key unreadable).
+      # --no-verify-jwt: each function checks the caller itself (session token
+      # or Torn key); the GiroVagabondo Suite in Torn PDA calls without a JWT.
+      - name: Deploy functions
+        run: |
+          for f in tornder-api set-api-key torn-proxy get-feed; do
+            supabase functions deploy "$f" --yes --project-ref "$PROJECT_REF" --no-verify-jwt
+          done
+
   deploy:
+    needs: deploy-functions
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

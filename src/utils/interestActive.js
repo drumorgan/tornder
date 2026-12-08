@@ -29,19 +29,3 @@ export function filterActiveInterests(entries, flagsById, getPlayerId, getCatego
     return isInterestActive(flagsById.get(pid), cat);
   });
 }
-
-// Fetch flags for a list of player IDs using an existing supabase client.
-// Returns a Map<player_id, flags>.
-export async function fetchFlagsMap(supabase, playerIds) {
-  const ids = [...new Set(playerIds)].filter(id => id != null);
-  if (ids.length === 0) return new Map();
-  const { data } = await supabase
-    .from('flags')
-    .select('torn_player_id, seeking_marriage, island_open, seeking_island, company_hiring, seeking_job, train_selling, train_buying')
-    .in('torn_player_id', ids);
-  const map = new Map();
-  for (const row of data || []) {
-    map.set(row.torn_player_id, row);
-  }
-  return map;
-}

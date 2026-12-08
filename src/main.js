@@ -2,7 +2,8 @@ import { showToast } from './ui/toast.js';
 import { renderLogin } from './auth.js';
 import { renderProfile } from './profile.js';
 import { renderBrowse } from './browse.js';
-import { supabase, supabaseUrl, supabaseAnonKey } from './supabase.js';
+import { supabaseUrl, supabaseAnonKey } from './supabase.js';
+import { api } from './api.js';
 
 const container = document.getElementById('screen-container');
 const nav = document.getElementById('main-nav');
@@ -67,7 +68,9 @@ navButtons.forEach(btn => {
   btn.addEventListener('click', () => navigate(btn.dataset.screen));
 });
 
-document.getElementById('logout-btn').addEventListener('click', () => {
+document.getElementById('logout-btn').addEventListener('click', async () => {
+  // Deletes the stored (encrypted) key server-side, as the sign-in page says.
+  await api('sign-out', {}, { quiet: true });
   clearSession();
   showToast('Logged out', 'info');
   navigate('login');
@@ -133,10 +136,15 @@ async function boot() {
 boot();
 
 // Update total user count in header
+let statsPromise = null;
+function loadStats(force = false) {
+  if (force || !statsPromise) statsPromise = api('stats', {}, { quiet: true, auth: false });
+  return statsPromise;
+}
+
 async function updateUserCount() {
-  const { count } = await supabase
-    .from('players')
-    .select('*', { count: 'exact', head: true });
+  const s = await loadStats(true);
+  const count = s && !s.error ? s.players : null;
   const el = document.getElementById('user-count');
   if (el && count !== null) {
     el.textContent = `${count} Torn Citizen${count !== 1 ? 's' : ''} and counting`;
@@ -145,26 +153,8 @@ async function updateUserCount() {
 
 // Update love connections count in header
 async function updateLoveConnections() {
-  const { data: allInterests } = await supabase
-    .from('interests')
-    .select('from_player_id, to_player_id, category');
-
-  let matchCount = 0;
-  if (allInterests) {
-    // Build a set of all interest keys for O(1) lookup
-    const interestKeys = new Set(
-      allInterests.map(i => `${i.from_player_id}-${i.to_player_id}-${i.category}`)
-    );
-    // Count pairs where the reverse also exists (count each pair once)
-    const counted = new Set();
-    for (const i of allInterests) {
-      const pairKey = [Math.min(i.from_player_id, i.to_player_id), Math.max(i.from_player_id, i.to_player_id), i.category].join('-');
-      if (!counted.has(pairKey) && interestKeys.has(`${i.to_player_id}-${i.from_player_id}-${i.category}`)) {
-        matchCount++;
-        counted.add(pairKey);
-      }
-    }
-  }
+  const s = await loadStats();
+  const matchCount = s && !s.error ? Number(s.love_connections) || 0 : 0;
 
   const el = document.getElementById('love-connections');
   if (el) {

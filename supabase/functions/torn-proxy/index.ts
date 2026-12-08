@@ -23,13 +23,24 @@ async function decryptApiKey(ciphertextB64: string, ivB64: string, _keyVersion =
   return new TextDecoder().decode(decrypted)
 }
 
+async function sha256Hex(input: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
+  return Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
   }
 
   try {
-    const { section, id, selections, key, player_id } = await req.json()
+    const { section, id, selections, key, player_id, session_token } = await req.json()
 
     if (!section || !selections) {
       return new Response(
@@ -48,9 +59,20 @@ serve(async (req) => {
 
       const { data: secret } = await supabase
         .from('player_secrets')
-        .select('api_key_enc, api_key_iv, key_version')
+        .select('api_key_enc, api_key_iv, key_version, session_token_hash')
         .eq('torn_player_id', player_id)
         .single()
+
+      // 2026-12-08 security fix: using a stored key needs that player's
+      // session token. Before, any player_id was enough to make Torn calls
+      // with someone else's key.
+      const providedHash = session_token ? await sha256Hex(String(session_token)) : ''
+      if (!secret?.session_token_hash || !providedHash || !timingSafeEqual(providedHash, secret.session_token_hash)) {
+        return new Response(
+          JSON.stringify({ error: { code: 0, error: 'Session expired. Please log in again.' } }),
+          { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        )
+      }
 
       if (!secret?.api_key_enc || !secret?.api_key_iv) {
         return new Response(
