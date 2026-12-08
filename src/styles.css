@@ -1222,3 +1222,9 @@ body::before {
   .gv-tos-table td { border-width: 0 0 1px; padding: 0.6rem 0; }
   .gv-tos-table td::before { content: attr(data-label); display: block; font-family: var(--font-display); color: var(--accent); font-size: 0.58rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.14em; margin-bottom: 0.2rem; }
 }
+
+/* Pointer to the GiroVagabondo Suite (Torn PDA script), 2026-12-08 */
+.pda-pointer { margin: 10px auto 0; font-size: 0.85rem; text-align: center; }
+.pda-pointer a { color: #c9a84c; text-decoration: none; border-bottom: 1px solid rgba(201,168,76,0.45); }
+.pda-pointer a:hover { border-bottom-color: #c9a84c; }
+.crosslink-pda { color: #c9a84c; }
