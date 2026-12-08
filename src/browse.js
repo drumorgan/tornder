@@ -1,9 +1,8 @@
-import { supabase, supabaseUrl, supabaseAnonKey } from './supabase.js';
+import { api } from './api.js';
 import { showToast } from './ui/toast.js';
 import { createCard } from './ui/card.js';
 import { enableSwipe } from './ui/swipe.js';
 import { getPlayerId, navigate } from './main.js';
-import { isInterestActive } from './utils/interestActive.js';
 
 const CATEGORIES = ['marriage', 'island', 'company', 'train'];
 
@@ -46,12 +45,8 @@ export async function renderBrowse(container) {
   feedCache = {};
 
   // Fetch viewer flags for opt-in hints
-  const { data: flags } = await supabase
-    .from('flags')
-    .select('is_single, seeking_marriage, island_open, seeking_island, company_hiring, seeking_job, train_selling, train_buying')
-    .eq('torn_player_id', playerId)
-    .single();
-  viewerFlags = flags;
+  const meRes = await api('me', {}, { quiet: true });
+  viewerFlags = meRes && !meRes.error ? meRes.flags : null;
 
   container.innerHTML = `
     <div class="screen browse-screen">
@@ -189,74 +184,19 @@ function handleSwipeAction(direction, playerId) {
 }
 
 async function fetchFeed(viewerId, category) {
-  try {
-    const res = await fetch(`${supabaseUrl}/functions/v1/get-feed`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${supabaseAnonKey}`,
-      },
-      body: JSON.stringify({ viewer_id: Number(viewerId), category }),
-    });
-
-    if (!res.ok) {
-      showToast(`Feed error: ${res.status}`);
-      return [];
-    }
-
-    const data = await res.json();
-    if (data.error) {
-      showToast(`Feed error: ${data.error}`);
-      return [];
-    }
-
-    return data;
-  } catch (err) {
-    showToast(`Failed to load feed: ${err.message}`);
-    return [];
-  }
+  const data = await api('feed', { category });
+  return Array.isArray(data) ? data : [];
 }
 
+// The server records the like and says whether it's a match (the other side
+// liked you back and is still opted in for this category).
 async function recordInterest(fromId, toId, category, player) {
-  const { error } = await supabase
-    .from('interests')
-    .insert({ from_player_id: fromId, to_player_id: toId, category });
-
-  if (error && !error.message.includes('duplicate')) {
-    showToast(`Failed to record interest: ${error.message}`);
-    return;
-  }
-
-  // Check for mutual match — but only count the other side's interest if
-  // they're still opted-in for this category (their toggle is still on).
-  const { data: mutual } = await supabase
-    .from('interests')
-    .select('id')
-    .eq('from_player_id', toId)
-    .eq('to_player_id', fromId)
-    .eq('category', category)
-    .single();
-
-  if (mutual) {
-    const { data: otherFlags } = await supabase
-      .from('flags')
-      .select('seeking_marriage, island_open, seeking_island, company_hiring, seeking_job, train_selling, train_buying')
-      .eq('torn_player_id', toId)
-      .single();
-    if (isInterestActive(otherFlags, category)) {
-      showMatchOverlay(player);
-    }
-  }
+  const r = await api('swipe', { to_player_id: toId, category, like: true });
+  if (r && r.match) showMatchOverlay(player);
 }
 
 async function recordDismiss(fromId, toId, category) {
-  const { error } = await supabase
-    .from('dismissed')
-    .insert({ from_player_id: fromId, to_player_id: toId, category });
-
-  if (error && !error.message.includes('duplicate')) {
-    showToast(`Failed to dismiss: ${error.message}`);
-  }
+  await api('swipe', { to_player_id: toId, category, like: false });
 }
 
 function showMatchOverlay(player) {

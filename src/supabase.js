@@ -1,5 +1,3 @@
-import { createClient } from '@supabase/supabase-js';
-
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
@@ -14,5 +12,6 @@ if (!supabaseUrl || !supabaseAnonKey) {
   throw new Error('Missing Supabase env vars');
 }
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+// The browser no longer talks to the database directly (2026-12-08): every
+// read and write goes through the tornder-api Edge Function (src/api.js).
 export { supabaseUrl, supabaseAnonKey };

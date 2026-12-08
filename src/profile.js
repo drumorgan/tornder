@@ -1,8 +1,16 @@
-import { supabase } from './supabase.js';
-import { callTornApi } from './torn-api.js';
+import { api } from './api.js';
 import { showToast } from './ui/toast.js';
 import { getPlayerId, clearSession, navigate } from './main.js';
-import { isInterestActive, fetchFlagsMap } from './utils/interestActive.js';
+import { isInterestActive } from './utils/interestActive.js';
+
+// Everything about me in one call (tornder-api "me"): my player row, flags,
+// interests both ways, dismissals, and the flags of everyone in them.
+async function loadMe() {
+  const r = await api('me', {}, { quiet: true });
+  if (!r || r.error) return null;
+  const flagsById = new Map(Object.entries(r.flags_by_id || {}).map(([k, v]) => [Number(k), v]));
+  return { ...r, flagsById };
+}
 
 const COMPANY_TYPES = {
   1: 'Hair Salon', 2: 'Law Firm', 3: 'Flower Shop', 4: 'Car Dealership',
@@ -36,12 +44,11 @@ export async function renderProfile(container) {
   `;
 
   // Fetch player + own flags + raw interests
-  const [{ data: player }, { data: flags }, { data: sentInterests }, { data: receivedInterests }] = await Promise.all([
-    supabase.from('players').select('*').eq('torn_player_id', playerId).single(),
-    supabase.from('flags').select('*').eq('torn_player_id', playerId).single(),
-    supabase.from('interests').select('to_player_id, category').eq('from_player_id', playerId),
-    supabase.from('interests').select('from_player_id, category').eq('to_player_id', playerId),
-  ]);
+  const meData = await loadMe();
+  const player = meData?.player;
+  const flags = meData?.flags;
+  const sentInterests = meData?.sent || [];
+  const receivedInterests = meData?.received || [];
 
   if (!player || !flags) {
     showToast('Could not load profile. Try logging in again.');
@@ -51,12 +58,8 @@ export async function renderProfile(container) {
 
   // An interest only counts while the sender's opt-in flag for that category
   // is still on. Toggling a flag off hides those interests; toggling on
-  // restores them. Fetch every counterparty's flags in one batch.
-  const counterpartyIds = [
-    ...(sentInterests || []).map(r => r.to_player_id),
-    ...(receivedInterests || []).map(r => r.from_player_id),
-  ];
-  const flagsById = await fetchFlagsMap(supabase, counterpartyIds);
+  // restores them. The server sends every counterparty's flags.
+  const flagsById = meData.flagsById;
   flagsById.set(Number(playerId), flags);
 
   const activeSent = (sentInterests || []).filter(r =>
@@ -231,46 +234,27 @@ async function showStatList(stat, playerId) {
   let title = '';
   let playerIds = [];
 
-  // Fetch my current flags once — interests I've "sent" only count as active
-  // if my current opt-in flag for their category is still on.
-  const { data: myFlags } = await supabase
-    .from('flags')
-    .select('seeking_marriage, island_open, seeking_island, company_hiring, seeking_job, train_selling, train_buying')
-    .eq('torn_player_id', playerId)
-    .single();
+  // Interests I've "sent" only count as active if my current opt-in flag for
+  // their category is still on.
+  const meData = await loadMe();
+  if (!meData) { showToast('Could not load your list. Try again.'); return; }
+  const myFlags = meData.flags;
 
   if (stat === 'matches') {
     title = 'Your Matches';
-    const { data: sent } = await supabase
-      .from('interests')
-      .select('to_player_id, category')
-      .eq('from_player_id', playerId);
-    const activeSent = (sent || []).filter(r => isInterestActive(myFlags, r.category));
-    if (activeSent.length > 0) {
-      const targets = activeSent.map(r => r.to_player_id);
-      const { data: mutual } = await supabase
-        .from('interests')
-        .select('from_player_id, category')
-        .eq('to_player_id', playerId)
-        .in('from_player_id', targets);
-      // Only count mutuals where the other side is still opted-in AND I still
-      // have my matching-direction interest active for that category.
-      const mutualFlags = await fetchFlagsMap(supabase, (mutual || []).map(r => r.from_player_id));
-      const sentKey = new Set(activeSent.map(r => `${r.to_player_id}-${r.category}`));
-      playerIds = (mutual || [])
-        .filter(r =>
-          isInterestActive(mutualFlags.get(r.from_player_id), r.category) &&
-          sentKey.has(`${r.from_player_id}-${r.category}`)
-        )
-        .map(r => r.from_player_id);
-    }
+    const activeSent = meData.sent.filter(r => isInterestActive(myFlags, r.category));
+    const sentKey = new Set(activeSent.map(r => `${r.to_player_id}-${r.category}`));
+    // Only count mutuals where the other side is still opted-in AND I still
+    // have my matching-direction interest active for that category.
+    playerIds = meData.received
+      .filter(r =>
+        isInterestActive(meData.flagsById.get(r.from_player_id), r.category) &&
+        sentKey.has(`${r.from_player_id}-${r.category}`)
+      )
+      .map(r => r.from_player_id);
   } else if (stat === 'sent') {
     title = 'Interests Sent';
-    const { data } = await supabase
-      .from('interests')
-      .select('to_player_id, category')
-      .eq('from_player_id', playerId);
-    playerIds = (data || [])
+    playerIds = meData.sent
       .filter(r => isInterestActive(myFlags, r.category))
       .map(r => r.to_player_id);
   }
@@ -282,10 +266,8 @@ async function showStatList(stat, playerId) {
     return;
   }
 
-  const { data: players } = await supabase
-    .from('players')
-    .select('torn_player_id, name, level')
-    .in('torn_player_id', playerIds);
+  const peopleRes = await api('people', { ids: playerIds });
+  const players = peopleRes?.players || [];
 
   const existing = document.querySelector('.stat-list-overlay');
   if (existing) existing.remove();
@@ -318,12 +300,10 @@ async function showStatList(stat, playerId) {
 
 async function showReceivedDeck(playerId) {
   // Fetch who expressed interest in me
-  const { data: received } = await supabase
-    .from('interests')
-    .select('from_player_id, category')
-    .eq('to_player_id', playerId);
+  const meData = await loadMe();
+  const received = meData?.received || [];
 
-  if (!received || received.length === 0) {
+  if (received.length === 0) {
     showToast('No one interested yet');
     return;
   }
@@ -331,9 +311,8 @@ async function showReceivedDeck(playerId) {
   // Keep only interests whose sender currently has the relevant opt-in flag
   // on. If someone toggled off (e.g. "Looking for work" after finding a job),
   // their interest is hidden here until they toggle it back on.
-  const senderFlags = await fetchFlagsMap(supabase, received.map(r => r.from_player_id));
   const activeReceived = received.filter(r =>
-    isInterestActive(senderFlags.get(r.from_player_id), r.category)
+    isInterestActive(meData.flagsById.get(r.from_player_id), r.category)
   );
 
   if (activeReceived.length === 0) {
@@ -344,14 +323,9 @@ async function showReceivedDeck(playerId) {
   const receivedIds = [...new Set(activeReceived.map(r => r.from_player_id))];
 
   // Filter out players I've already acted on (in interests or dismissed)
-  const [{ data: myInterests }, { data: myDismissed }] = await Promise.all([
-    supabase.from('interests').select('to_player_id').eq('from_player_id', playerId),
-    supabase.from('dismissed').select('to_player_id').eq('from_player_id', playerId),
-  ]);
-
   const actedOn = new Set([
-    ...(myInterests || []).map(r => r.to_player_id),
-    ...(myDismissed || []).map(r => r.to_player_id),
+    ...meData.sent.map(r => r.to_player_id),
+    ...meData.dismissed.map(r => r.to_player_id),
   ]);
 
   const unseenIds = receivedIds.filter(id => !actedOn.has(id));
@@ -361,27 +335,9 @@ async function showReceivedDeck(playerId) {
     return;
   }
 
-  // Fetch full player data + flags for the unseen
-  const { data: players } = await supabase
-    .from('players')
-    .select(`
-      torn_player_id, name, faction_id, faction_name,
-      company_id, company_name, company_role, company_type, company_stars,
-      level, age, last_action, manual_labor, intelligence, endurance,
-      flags (
-        is_single, seeking_marriage,
-        has_island, island_open, seeking_island,
-        is_director, company_hiring, seeking_job,
-        train_selling, train_buying
-      )
-    `)
-    .in('torn_player_id', unseenIds);
-
-  const feed = (players || []).map(p => ({
-    ...p,
-    ...(Array.isArray(p.flags) ? p.flags[0] : p.flags),
-    flags: undefined,
-  }));
+  // Fetch full player data + flags for the unseen (server merges the flags in)
+  const peopleRes = await api('people', { ids: unseenIds });
+  const feed = peopleRes?.players || [];
 
   if (feed.length === 0) {
     showToast('No new admirers to review');
@@ -448,27 +404,12 @@ async function showReceivedDeck(playerId) {
   async function handleDeckSwipe(direction, player, category) {
     currentIndex++;
     if (direction === 'right') {
-      const { error } = await supabase
-        .from('interests')
-        .insert({ from_player_id: Number(playerId), to_player_id: player.torn_player_id, category });
-      if (error && !error.message.includes('duplicate')) {
-        showToast(`Error: ${error.message}`);
-      }
-      // Check for match
-      const { data: mutual } = await supabase
-        .from('interests')
-        .select('id')
-        .eq('from_player_id', player.torn_player_id)
-        .eq('to_player_id', Number(playerId))
-        .eq('category', category)
-        .single();
-      if (mutual) {
+      const r = await api('swipe', { to_player_id: player.torn_player_id, category, like: true });
+      if (r && r.match) {
         showToast(`It's a match with ${player.name}!`, 'success');
       }
     } else {
-      await supabase
-        .from('dismissed')
-        .insert({ from_player_id: Number(playerId), to_player_id: player.torn_player_id, category });
+      await api('swipe', { to_player_id: player.torn_player_id, category, like: false });
     }
     showNext();
   }
@@ -518,12 +459,9 @@ async function saveCompanyTypePrefs(playerId) {
   const grid = document.getElementById('company-type-grid');
   if (!grid) return;
   const checked = [...grid.querySelectorAll('input[type="checkbox"]:checked')].map(cb => Number(cb.dataset.typeId));
-  const { error } = await supabase
-    .from('flags')
-    .update({ preferred_company_types: checked, updated_at: new Date().toISOString() })
-    .eq('torn_player_id', playerId);
-  if (error) {
-    showToast(`Failed to save preferences: ${error.message}`);
+  const r = await api('set-flags', { flags: { preferred_company_types: checked } }, { quiet: true });
+  if (r.error) {
+    showToast(`Failed to save preferences: ${r.error}`);
   } else {
     showToast('Company type preferences saved', 'success');
   }
@@ -532,22 +470,13 @@ async function saveCompanyTypePrefs(playerId) {
 // Computes active sent/received/match counts for a player, honoring the
 // "interest is active only while the sender's opt-in flag is on" rule.
 async function computeActiveCounts(playerId) {
-  const [{ data: flags }, { data: sentInterests }, { data: receivedInterests }] = await Promise.all([
-    supabase.from('flags').select('*').eq('torn_player_id', playerId).single(),
-    supabase.from('interests').select('to_player_id, category').eq('from_player_id', playerId),
-    supabase.from('interests').select('from_player_id, category').eq('to_player_id', playerId),
-  ]);
-
+  const meData = await loadMe();
+  const flags = meData?.flags;
   if (!flags) return { sentCount: 0, receivedCount: 0, matchCount: 0 };
 
-  const senderFlagsById = await fetchFlagsMap(
-    supabase,
-    (receivedInterests || []).map(r => r.from_player_id)
-  );
-
-  const activeSent = (sentInterests || []).filter(r => isInterestActive(flags, r.category));
-  const activeReceived = (receivedInterests || []).filter(r =>
-    isInterestActive(senderFlagsById.get(r.from_player_id), r.category)
+  const activeSent = meData.sent.filter(r => isInterestActive(flags, r.category));
+  const activeReceived = meData.received.filter(r =>
+    isInterestActive(meData.flagsById.get(r.from_player_id), r.category)
   );
   const reverseKey = new Set(activeReceived.map(r => `${r.from_player_id}-${r.category}`));
   const matchCount = activeSent.filter(r => reverseKey.has(`${r.to_player_id}-${r.category}`)).length;
@@ -570,13 +499,10 @@ async function handleToggle(toggle, playerId) {
   const field = toggle.dataset.field;
   if (!field) return;
 
-  const { error } = await supabase
-    .from('flags')
-    .update({ [field]: toggle.checked, updated_at: new Date().toISOString() })
-    .eq('torn_player_id', playerId);
+  const r = await api('set-flags', { flags: { [field]: toggle.checked } }, { quiet: true });
 
-  if (error) {
-    showToast(`Failed to update: ${error.message}`);
+  if (r.error) {
+    showToast(`Failed to update: ${r.error}`);
     toggle.checked = !toggle.checked;
     return;
   }
@@ -598,68 +524,14 @@ async function handleRefresh(playerId) {
   btn.disabled = true;
   btn.textContent = 'Refreshing...';
 
-  const userData = await callTornApi({
-    section: 'user',
-    selections: 'basic,profile,properties,workstats',
-    player_id: playerId,
-  });
-
-  if (!userData) {
+  // The server reads Torn with your stored key and updates your profile and
+  // Torn-verified flags (opt-ins Torn no longer allows are switched off).
+  const r = await api('refresh');
+  if (r.error) {
     btn.disabled = false;
     btn.textContent = 'Refresh from Torn';
     return;
   }
-
-  const isSingle = !userData.married || userData.married.spouse_id === 0;
-  const hasIsland = userData.property === 'Private Island';
-  const isDirector = userData.job && userData.job.job === 'Director';
-
-  // Fetch company stars if player has a company
-  let companyStars = null;
-  if (userData.job?.company_id) {
-    const companyData = await callTornApi({
-      section: 'company',
-      id: userData.job.company_id,
-      selections: 'profile',
-      player_id: playerId,
-    });
-    if (companyData?.company?.rating) {
-      companyStars = companyData.company.rating;
-    }
-  }
-
-  await supabase.from('players').update({
-    name: userData.name,
-    faction_id: userData.faction?.faction_id || null,
-    faction_name: userData.faction?.faction_name || null,
-    company_id: userData.job?.company_id || null,
-    company_name: userData.job?.company_name || null,
-    company_role: userData.job?.job || null,
-    company_type: userData.job?.company_type || null,
-    company_stars: companyStars,
-    level: userData.level || null,
-    age: userData.age || null,
-    last_action: userData.last_action?.timestamp ? new Date(userData.last_action.timestamp * 1000).toISOString() : null,
-    manual_labor: userData.manual_labor || null,
-    intelligence: userData.intelligence || null,
-    endurance: userData.endurance || null,
-    last_verified: new Date().toISOString(),
-  }).eq('torn_player_id', playerId);
-
-  const flagUpdate = {
-    is_single: isSingle,
-    has_island: hasIsland,
-    is_director: isDirector,
-    updated_at: new Date().toISOString(),
-  };
-  if (!isSingle) flagUpdate.seeking_marriage = false;
-  if (!hasIsland) flagUpdate.island_open = false;
-  if (hasIsland) flagUpdate.seeking_island = false;
-  if (!isDirector) flagUpdate.company_hiring = false;
-  if (!isDirector) flagUpdate.train_selling = false;
-  if (isDirector) flagUpdate.seeking_job = false;
-
-  await supabase.from('flags').update(flagUpdate).eq('torn_player_id', playerId);
 
   showToast('Profile refreshed from Torn!', 'success');
   renderProfile(document.getElementById('screen-container'));
@@ -679,26 +551,9 @@ async function handleDeleteData(playerId) {
   btn.disabled = true;
   btn.textContent = 'Deleting...';
 
-  // Delete in order: interests/dismissed (reference players), then flags cascades with player
-  const { error: intFromErr } = await supabase
-    .from('interests')
-    .delete()
-    .or(`from_player_id.eq.${playerId},to_player_id.eq.${playerId}`);
-
-  const { error: disFromErr } = await supabase
-    .from('dismissed')
-    .delete()
-    .or(`from_player_id.eq.${playerId},to_player_id.eq.${playerId}`);
-
-  // Delete player row (flags cascade automatically)
-  const { error: playerErr } = await supabase
-    .from('players')
-    .delete()
-    .eq('torn_player_id', playerId);
-
-  if (intFromErr || disFromErr || playerErr) {
-    const msg = (intFromErr || disFromErr || playerErr).message;
-    showToast(`Error deleting data: ${msg}`);
+  const r = await api('delete-me', {}, { quiet: true });
+  if (r.error) {
+    showToast(`Error deleting data: ${r.error}`);
     btn.disabled = false;
     btn.textContent = 'Delete All My Data';
     return;
